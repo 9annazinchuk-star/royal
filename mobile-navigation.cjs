@@ -9,7 +9,7 @@ function buildMobileNavigation({session,unread,count,notifications,pending,admin
  const groups=admin?[
  ['ЗАМОВЛЕННЯ',[['🧾','Замовлення','/admin-orders'],['📲','Нова заявка','/admin-applications'],['📄','Списання магазинів','/admin-writeoffs',badgeCount(pending)],['🛢️','Приймання порожніх кег','/admin-empty-kegs']]],
  ['ТОВАРИ',[['📦','Товари','/admin-products'],['📊','Статистика','/admin-statistics'],['📋','Ринок','/admin-market'],['▥','Штрихкоди товарів','/admin-barcodes'],['🆕','Новинки','/admin-new-products'],['⚠️','Відсутні товари','/admin-missing-products'],['🙈','Приховані позиції','/admin-hidden-products']]],
- ['ОБЛІК І ЗВ’ЯЗОК',[['🔒','Журнал обліку','/admin-accounting'],['⏱️','Робочі години','/admin-work-hours'],['🔔','Сповіщення','/admin-notifications',badgeCount(notifications)],['✉️','Повідомлення','/admin-messages',badgeCount(adminMessages),'data-unread-key="directMessages"'],['📢','Оголошення','/admin-announcements'],['📝','Нотатки','/admin-notes']]],
+ ['ОБЛІК І ЗВ’ЯЗОК',[['🔒','Журнал обліку','/admin-accounting'],['⏱️','Робочі години','/admin-work-hours'],['✓','Погодження годин','/admin-work-hours/requests',badgeCount(approvalPending)],['🔔','Сповіщення','/admin-notifications',badgeCount(notifications)],['✉️','Повідомлення','/admin-messages',badgeCount(adminMessages),'data-unread-key="directMessages"'],['📢','Оголошення','/admin-announcements'],['📝','Нотатки','/admin-notes']]],
  ['НАЛАШТУВАННЯ',[['⚙️','Налаштування','/admin-control']]]
  ]:[
  ['ЗАМОВЛЕННЯ',[['📦','Каталог товарів','/catalog'],['🛒','Кошик — інші товари','/cart?kind=main','','data-cart-checkout'],['🍷','Кошик — алкоголь','/cart?kind=alcohol','','data-cart-checkout'],['🧾','Мої замовлення','/cart#orderHistoryList','','data-cart-checkout'],['🆕','Новинки','/catalog?new=1',badge(unread.newProducts)],['⭐','Обрані товари','/catalog?favorites=1','','data-cart-checkout']]],
@@ -18,7 +18,7 @@ function buildMobileNavigation({session,unread,count,notifications,pending,admin
  ];
  if(callButton.enabled)groups.push(['КОНТАКТ',[['☎️','Зателефонувати','tel:'+callButton.phone]]]);
  const link=([symbol,label,href,extra='',attrs=''])=>`<a class="mobileDrawerLink${href.includes('kind=alcohol')?' mobileDrawerAlcohol':''}" href="${esc(href)}" ${attrs}><span class="mobileDrawerIcon" aria-hidden="true">${symbol}</span><span class="mobileDrawerLabel">${label}</span>${extra}<span class="mobileDrawerArrow" aria-hidden="true">›</span></a>`;
- const desktopGroups=admin?[...groups.map(([label,items])=>[label,label==='ОБЛІК І ЗВ’ЯЗОК'?items.flatMap(item=>item[2]==='/admin-work-hours'?[item,['✓','Погодження годин','/admin-work-hours/requests',badgeCount(approvalPending)]]:[item]):items])]:[];
+ const desktopGroups=admin?groups:[];
  const desktopLink=([symbol,label,href,extra='',attrs=''])=>`<a class="warehouseSidebarLink${href==='/admin-logout'?' warehouseSidebarExit':''}" href="${esc(href)}" title="${esc(label)}" aria-label="${esc(label)}" ${attrs}><span class="warehouseSidebarIcon" aria-hidden="true">${symbol}</span><span class="warehouseSidebarLabel">${label}</span>${extra}</a>`;
  const shopPC=admin?{}:shopDesktop.build({groups,esc,counts:shopBasketCounts,unread,notifications,badgeCount,icon});
  return {
