@@ -1,5 +1,6 @@
 const http = require('http');
 const warehouseDesktop=require('./desktop-warehouse.cjs');
+const shopDesktop=require('./desktop-shop.cjs');
 const {buildMobileNavigation,css:mobileNavigationCss}=require('./mobile-navigation.cjs');
 const fs = require('fs');
 const path = require('path');
@@ -435,6 +436,7 @@ function renameShopReferences(db, oldName, newName){
   if(Array.isArray(db.chatMembers)) db.chatMembers=db.chatMembers.map(x=>x===oldName?newName:x);
   if(db.presence && Object.prototype.hasOwnProperty.call(db.presence,oldName)){ db.presence[newName]=db.presence[oldName]; delete db.presence[oldName]; }
   if(db.readState && Object.prototype.hasOwnProperty.call(db.readState,oldName)){ db.readState[newName]=db.readState[oldName]; delete db.readState[oldName]; }
+  if(db.readState && Object.prototype.hasOwnProperty.call(db.readState,'shop:'+oldName)){ db.readState['shop:'+newName]=db.readState['shop:'+oldName]; delete db.readState['shop:'+oldName]; }
   if(db.carts){ const oldKey='shop:'+oldName,newKey='shop:'+newName; if(Object.prototype.hasOwnProperty.call(db.carts,oldKey)){ db.carts[newKey]=db.carts[oldKey]; delete db.carts[oldKey]; } }
   if(db.favorites&&Object.prototype.hasOwnProperty.call(db.favorites,oldName)){ db.favorites[newName]=db.favorites[oldName]; delete db.favorites[oldName]; }
   for(const session of sessions.values()){ if(session && session.shop===oldName){ session.shop=newName; saveSession(session); } }
@@ -487,7 +489,7 @@ function directPeerUnread(db, session, peer){
   const shop=session.shop;
   return (db.directMessages||[]).filter(m=>m.authorType==='admin'&&m.shop===shop&&Number(m.createdMs||0)>after).length;
 }
-function markDirectPeerRead(db, session, peer){ const key=readerKey(session); if(!key||!peer)return; const seen=ensureReadState(db,key); seen.directPeers[peer]=nowMs(); writeDb(db); }
+function markDirectPeerRead(db, session, peer){ const key=readerKey(session); if(!key||!peer)return; const seen=ensureReadState(db,key); const stamp=Math.max(directPeerSeen(db,session,peer),nowMs()); if(seen.directPeers[peer]!==stamp){seen.directPeers[peer]=stamp;writeDb(db);} }
 function directUnreadTotal(db,session){
   if(session.admin) return getShops(db).reduce((n,s)=>n+directPeerUnread(db,session,s.name),0);
   if(!session.shop)return 0;
@@ -504,13 +506,20 @@ function unreadCounts(db, session){
   const directMessages=directUnreadTotal(db,session);
   return {newProducts, announcements, chat, directMessages};
 }
-function markRead(db, session, section){ const key=readerKey(session); if(!key) return; const seen=ensureReadState(db, key); seen[section]=nowMs(); writeDb(db); }
+function markRead(db, session, section){ const key=readerKey(session); if(!key) return; const seen=ensureReadState(db, key); seen[section]=Math.max(Number(seen[section])||0,nowMs()); writeDb(db); }
 function adminDirectUnread(db){ return directUnreadTotal(db,{admin:true}); }
 function eventMs(x){ return Number(x&& (x.statusUpdatedMs||x.updatedMs||x.createdMs||x.id) || 0) || 0; }
 function notificationItems(db, session){
   const seen=ensureReadState(db,readerKey(session));
   const after=Number(seen.notifications||0), out=[];
-  const add=(time,icon,title,text,href,type)=>{time=Number(time||0);if(time>after)out.push({time,icon,title,text,href,type});};
+  const add=(time,icon,title,text,href,type)=>{
+    time=Number(time||0);let cutoff=after;
+    if(session.shop&&!session.admin){
+      if(type==='messages')cutoff=Math.max(cutoff,directPeerSeen(db,session,'warehouse'));
+      if(type==='announcements')cutoff=Math.max(cutoff,Number(seen.announcements)||0);
+    }
+    if(Number.isFinite(time)&&time>cutoff)out.push({time,icon,title,text,href,type});
+  };
   if(session.admin){
     (db.workHoursRequests||[]).filter(r=>r.status==='pending').forEach(r=>add(r.createdMs,'⏱️','Запит на зміну робочих годин',r.shop+' · '+r.before.employeeName,'/admin-work-hours/requests','workHours'));
     writeOffModule.list(db).filter(r=>r.status==='sent').forEach(r=>add(r.createdMs,'📄','Нова заявка на списання товарів',`${r.shopName} · ${r.number} · Позицій: ${r.items.length}`,'/admin-writeoffs?id='+encodeURIComponent(r.id),'writeoffs'));
@@ -565,7 +574,7 @@ function adminChatPage(db, session){
   return `<div class="adminShell">${adminMenu()}<section><div class="actions" style="align-items:center;justify-content:space-between;margin-bottom:12px"><h1 style="margin:0">Чат</h1><a class="btn secondary" href="/chat">Відкрити чат</a></div><div class="card" style="padding:20px;margin-bottom:16px"><h2>Учасники чату</h2><p class="muted">Позначте магазини, яким доступний чат. Інші магазини не бачитимуть кнопку та не зможуть відкрити чат.</p><form method="post" action="/admin/chat-members"><div class="shopChecks">${shops.map(shop=>`<label class="shopCheck"><span class="shopCheckName">${esc(shop.name)}</span><input type="checkbox" name="members" value="${esc(shop.name)}" ${members.has(shop.name)?'checked':''}></label>`).join('')}</div><button>Зберегти учасників</button></form></div><div class="card chatBox"><div class="chatHeader"><div><h2>Повідомлення</h2><p class="muted">Відповідайте магазинам у зручному чистому вікні.</p></div></div><div class="chatMessages">${chatMessagesHtml(db, true)}</div><form class="form chatForm" method="post" action="/chat/send"><label>Повідомлення від складу<textarea name="text" required placeholder="Напишіть повідомлення магазинам..."></textarea></label><button>Надіслати</button></form></div></section></div>`;
 }
 
-function adminMenu(active=''){ const menuDb=readDb(),msgUnread=adminDirectUnread(menuDb),notifUnread=notificationsCount(menuDb,{admin:true}),activeClass=key=>active===key?' class="active" aria-current="page"':''; return `<a class="mobileBackToCabinet" href="/admin">← Перейти у Кабінет складу</a><aside class="adminMenu"><div class="adminMenuHead"><a class="adminMenuLogo" href="/admin" style="text-decoration:none">Кабінет</a></div><a href="/admin-notifications">Сповіщення${badgeCount(notifUnread)}</a><a href="/admin-settings">🔒 Налаштування магазинів</a><a href="/admin-products">Товар</a><a href="/admin-statistics"${activeClass('statistics')}>📊 Статистика</a><a href="/admin-market"${activeClass('market')}>📋 Ринок</a><a href="/admin-barcodes">Штрихкоди товарів</a><a href="/admin-new-products">Новинки</a><a href="/admin-applications">Нова заявка</a><a data-unread-key="directMessages" href="/admin-messages">Повідомлення${badgeCount(msgUnread)}</a><a href="/admin-notes">Нотатки</a><a href="/admin-announcements">Оголошення</a><a href="/admin-orders">Замовлення</a><a href="/admin-writeoffs"${activeClass('writeoffs')}>📄 Списання магазинів${badgeCount(writeOffModule.pending(menuDb))}</a><a href="/admin-empty-kegs"${activeClass('empty-kegs')}>🛢️ Приймання порожніх кег</a><a href="/admin-accounting">🔒 Журнал обліку</a><a href="/admin-work-hours">⏱️ Робочі години</a><a href="/admin-missing-products">Відсутні товари</a><a href="/admin-hidden-products">Приховані позиції</a><a href="/admin-backup">🔒 Резервна копія</a><a href="/admin-logout" class="adminMenuLogout">Вийти</a></aside>`; }
+function adminMenu(active=''){ const menuDb=readDb(),msgUnread=adminDirectUnread(menuDb),notifUnread=notificationsCount(menuDb,{admin:true}),activeClass=key=>active===key?' class="active" aria-current="page"':''; return `<a class="mobileBackToCabinet" href="/admin">← Перейти у Кабінет складу</a><aside class="adminMenu"><div class="adminMenuHead"><a class="adminMenuLogo" href="/admin" style="text-decoration:none">Кабінет</a></div><a href="/admin-notifications">Сповіщення${badgeCount(notifUnread)}</a><a href="/admin-control">⚙️ Налаштування</a><a href="/admin-products">Товар</a><a href="/admin-statistics"${activeClass('statistics')}>📊 Статистика</a><a href="/admin-market"${activeClass('market')}>📋 Ринок</a><a href="/admin-barcodes">Штрихкоди товарів</a><a href="/admin-new-products">Новинки</a><a href="/admin-applications">Нова заявка</a><a data-unread-key="directMessages" href="/admin-messages">Повідомлення${badgeCount(msgUnread)}</a><a href="/admin-notes">Нотатки</a><a href="/admin-announcements">Оголошення</a><a href="/admin-orders">Замовлення</a><a href="/admin-writeoffs"${activeClass('writeoffs')}>📄 Списання магазинів${badgeCount(writeOffModule.pending(menuDb))}</a><a href="/admin-empty-kegs"${activeClass('empty-kegs')}>🛢️ Приймання порожніх кег</a><a href="/admin-accounting">🔒 Журнал обліку</a><a href="/admin-work-hours">⏱️ Робочі години</a><a href="/admin-missing-products">Відсутні товари</a><a href="/admin-hidden-products">Приховані позиції</a><a href="/admin-logout" class="adminMenuLogout">Вийти</a></aside>`; }
 
 function pluralUk(n, one, few, many){
   n=Math.abs(Number(n)||0); const n10=n%10,n100=n%100;
@@ -2462,11 +2471,11 @@ function cartQuantityValue(value){
   const n=Number(value);
   return Number.isFinite(n)&&Number.isInteger(n)&&n>=0&&n<=1000000?n:null;
 }
-function cartPayload(session,product,id,operationId='',extra={}){
+function cartPayload(session,product,id,operationId='',extra={},products=[]){
   const item=(session.cart||[]).find(x=>String(x.id)===String(id));
   const itemQty=item?Number(item.qty||0):0;
   const displayItem=item||product||{};
-  return {ok:true,count:(session.cart||[]).reduce((a,i)=>a+Number(i.qty||0),0),positions:(session.cart||[]).length,id:String(id),itemQty,result:productResultText(displayItem,itemQty),catalogTotal:productCatalogTotalText(displayItem,itemQty),operationId:String(operationId||''),saved:true,...extra};
+  return {ok:true,count:(session.cart||[]).reduce((a,i)=>a+Number(i.qty||0),0),positions:(session.cart||[]).length,id:String(id),itemQty,result:productResultText(displayItem,itemQty),catalogTotal:productCatalogTotalText(displayItem,itemQty),operationId:String(operationId||''),saved:true,basketCounts:shopDesktop.basketCounts(session.cart,products),...extra};
 }
 function applyCartTargetUpdate(db,session,bodyData){
   const id=String(bodyData.id||'');
@@ -2477,20 +2486,20 @@ function applyCartTargetUpdate(db,session,bodyData){
   if(!validCartOperationId(operationId)||expectedQty===null||targetQty===null)return {status:400,data:{ok:false,error:'Некоректна зміна кількості',id,operationId,saved:false}};
   cleanupCartOperations();
   const operationKey=cartOperationKey(session,operationId);
-  if(processedCartOperations.has(operationKey))return {status:200,data:cartPayload(session,product,id,operationId,{deduplicated:true})};
+  if(processedCartOperations.has(operationKey))return {status:200,data:cartPayload(session,product,id,operationId,{deduplicated:true},db.products)};
   const item=(session.cart||[]).find(x=>String(x.id)===id);
   const actualQty=item?Number(item.qty||0):0;
   if(!Number.isFinite(actualQty)||actualQty<0)return {status:409,data:{ok:false,conflict:true,error:'Некоректна поточна кількість',id,operationId,actualQty:0,saved:false}};
   // Повтор після втрати відповіді (зокрема після перезапуску процесу): якщо
   // ціль уже записана, операція завершена і вдруге кількість не змінюємо.
-  if(actualQty===targetQty){processedCartOperations.set(operationKey,nowMs());return {status:200,data:cartPayload(session,product,id,operationId,{deduplicated:true})};}
+  if(actualQty===targetQty){processedCartOperations.set(operationKey,nowMs());return {status:200,data:cartPayload(session,product,id,operationId,{deduplicated:true},db.products)};}
   if(actualQty!==expectedQty)return {status:409,data:{ok:false,conflict:true,error:'Кошик змінився на іншому пристрої',id,operationId,actualQty,count:(session.cart||[]).reduce((a,i)=>a+Number(i.qty||0),0),positions:(session.cart||[]).length,saved:false}};
   if(targetQty<=0){session.cart=(session.cart||[]).filter(x=>String(x.id)!==id);}
   else if(item){item.qty=targetQty;}
   else{session.cart.push({...copyProductFields(product),qty:targetQty});}
   saveCart(session);
   processedCartOperations.set(operationKey,nowMs());
-  return {status:200,data:cartPayload(session,product,id,operationId)};
+  return {status:200,data:cartPayload(session,product,id,operationId,{},db.products)};
 }
 function body(req){ return new Promise(resolve=>{let d=''; req.on('data',c=>d+=c); req.on('end',()=>resolve(querystring.parse(d)));}); }
 function redirect(res,loc){ res.writeHead(302,{Location:loc}); res.end(); }
@@ -2504,13 +2513,13 @@ function layout(title, content, session={cart:[]}){
   const count=(session.cart||[]).reduce((a,i)=>a+Number(i.qty||0),0);
   const layoutDb=readDb();
   const unread=unreadCounts(layoutDb, session);
-  const logoHref=session.admin?'/admin':'/';
+  const logoHref=session.admin?'/admin-orders':'/';
   const callButton=siteCallButtonConfig(layoutDb);
   const tickerAnnouncements=session.shop?(Array.isArray(layoutDb.announcements)?layoutDb.announcements:[]).filter(a=>a&&a.tickerActive!==false&&String(a.text||'').trim()):[];
   const safeTickerColor=value=>/^#[0-9a-fA-F]{6}$/.test(String(value||''))?String(value):'#334155';
   const tickerItems=tickerAnnouncements.map(a=>`<span class="shopAnnouncementTickerItem" style="color:${safeTickerColor(a.textColor)}">${esc(String(a.text||'').trim())}</span>`).join('<span class="shopAnnouncementTickerSep" aria-hidden="true">•</span>');
   const tickerText=tickerAnnouncements.length?tickerItems:'';
-  const mobileNav=buildMobileNavigation({session,unread,count,notifications:(session.shop||session.admin)?notificationsCount(layoutDb,session):0,pending:session.admin?writeOffModule.pending(layoutDb):0,adminMessages:session.admin?adminDirectUnread(layoutDb):0,callButton,esc,badgeCount,badge,logo:logoUrl(activeHeaderLogo(layoutDb)),chatAllowed:canUseChat(layoutDb,session),approvalPending:session.admin?(layoutDb.workHoursRequests||[]).filter(q=>q.status==='pending').length:0});
+  const mobileNav=buildMobileNavigation({session,unread,count,notifications:(session.shop||session.admin)?notificationsCount(layoutDb,session):0,pending:session.admin?writeOffModule.pending(layoutDb):0,adminMessages:session.admin?adminDirectUnread(layoutDb):0,callButton,esc,badgeCount,badge,logo:logoUrl(activeHeaderLogo(layoutDb)),chatAllowed:canUseChat(layoutDb,session),approvalPending:session.admin?(layoutDb.workHoursRequests||[]).filter(q=>q.status==='pending').length:0,shopBasketCounts:session.shop&&!session.admin?shopDesktop.basketCounts(session.cart,layoutDb.products):undefined});
   return `<!doctype html><html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} · TARANKA MAGAZINE</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
@@ -4522,6 +4531,9 @@ html,body{max-width:100%;overflow-x:hidden}
 
 ${mobileNavigationCss}
 ${warehouseDesktop.css}
+.adminOrderCollapseSummary .warehouseReviewForm{flex:0 0 100%;grid-column:1/-1;padding:0;margin:0;cursor:default}.adminOrderCollapseSummary .warehouseReviewForm button{cursor:pointer}
+
+${shopDesktop.css}
 </style>
 <script>
 
@@ -4573,6 +4585,7 @@ function cartEffectiveQty(id,fallback){const state=__cartStates.get(String(id||'
 function syncOptimisticCartDom(){__cartStates.forEach(state=>renderCartQuantity(state.id,state.optimisticQty));if(__cartOptimisticCount!==null)cartSetCount(__cartOptimisticCount)}
 function updateCartUI(data){
   if(!data)return;
+  if(data.basketCounts)document.querySelectorAll('[data-shop-basket-count]').forEach(el=>{const n=data.basketCounts[el.dataset.shopBasketCount];if(Number.isFinite(Number(n)))el.textContent=String(n)});
   if(Number.isFinite(Number(data.count))){__cartServerCount=Number(data.count);cartRecomputeCount(__cartServerCount)}
   if(data.positions!==undefined)document.querySelectorAll('[data-cart-summary-positions]').forEach(el=>el.textContent=data.positions||0);
   if(data.id){
@@ -4878,6 +4891,8 @@ function setUnreadBadge(link,count,plus){
 function updateUnreadBadges(unread){
   if(!unread)return;
   document.querySelectorAll('[data-unread-key="directMessages"]').forEach(function(link){setUnreadBadge(link,unread.directMessages,false)});
+  if(unread.notifications!==undefined)document.querySelectorAll('[data-unread-key="notifications"]').forEach(function(link){setUnreadBadge(link,unread.notifications,false)});
+  if(unread.announcements!==undefined)document.querySelectorAll('[data-unread-key="announcements"]').forEach(function(link){setUnreadBadge(link,unread.announcements,true)});
 }
 async function refreshChatMessages(forceScroll){
   const box=document.querySelector('.chatMessages');
@@ -5355,6 +5370,7 @@ document.addEventListener('submit',function(e){const f=e.target;if(f && f.matche
   ${session.shop?`<span class="shopPill">${esc(session.shop)}</span>`:''}
   ${mobileNav.quick}
   ${mobileNav.desktopQuick||''}
+  ${mobileNav.shopDesktopQuick||''}
   <div class="links">
     <a class="mobileHide" href="/">Головна</a>
     ${session.shop?`<a class="mobileCabinet" href="/cabinet">Кабінет магазину</a><a class="mobileMessages" data-unread-key="directMessages" href="/messages">Повідомлення${badgeCount(unread.directMessages)}</a><a class="cart mobileCart" href="/cart" data-cart-checkout>🛒 Кошик (<span data-cart-count>${count}</span>)</a><a class="mobileHide" href="/catalog">Каталог</a><a class="mobileHide" href="/catalog?new=1">Новинки${badge(unread.newProducts)}</a><a class="mobileAnnouncements" href="/about">Оголошення${badge(unread.announcements)}</a><a class="mobileLogout" href="/shop-logout">Вийти</a>`:''}
@@ -5364,9 +5380,10 @@ document.addEventListener('submit',function(e){const f=e.target;if(f && f.matche
   </div>
   ${callButton.enabled?`<a class="siteCallBtn" href="tel:${callButton.phone}" aria-label="Зателефонувати: ${esc(callButton.phone)}" title="Зателефонувати: ${esc(callButton.phone)}"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.9v3a2 2 0 0 1-2.2 2A19.8 19.8 0 0 1 11.2 18a19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.12.96.35 1.9.7 2.8a2 2 0 0 1-.45 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.25a2 2 0 0 1 2.1-.45c.9.35 1.84.58 2.8.7A2 2 0 0 1 22 16.9z"/></svg><span>Дзвінок</span></a>`:''}
 </nav>${session.shop&&tickerText?`<div class="shopAnnouncementTicker" role="status" aria-label="Оголошення складу"><div class="shopAnnouncementTickerInner"><span class="shopAnnouncementTickerIcon" aria-hidden="true">📢</span><div class="shopAnnouncementTickerViewport"><div class="shopAnnouncementTickerTrack"><span class="shopAnnouncementTickerText">${tickerText}</span><span class="shopAnnouncementTickerText" aria-hidden="true">${tickerText}</span></div></div></div></div>`:''}</header>
-${session.admin?`<div class="warehouseDesktopFrame">${mobileNav.desktop||''}`:''}<main class="wrap">${content}</main>${session.admin?'</div>':''}
-${session.admin?`<script>${warehouseDesktop.client}</script>`:''}
+${session.admin?`<div class="warehouseDesktopFrame">${mobileNav.desktop||''}`:session.shop?`<div class="shopDesktopFrame">${mobileNav.shopDesktop||''}`:''}<main class="wrap">${content}</main>${session.admin||session.shop?'</div>':''}
+${session.admin?`<script>${warehouseDesktop.client}</script>`:session.shop?`<script>${shopDesktop.client}</script>`:''}
 ${mobileNav.drawer}
+${session.shop&&!session.admin?`<script>(function(){let seq=0;async function refresh(){const id=++seq;try{const r=await fetch('/notifications/state',{cache:'no-store'});if(!r.ok)return;const j=await r.json();if(id===seq&&j.ok)updateUnreadBadges(j.unread);}catch(e){}}window.addEventListener('pageshow',function(e){if(e.persisted&&['/notifications','/cabinet'].includes(location.pathname)){location.reload();return;}if(e.persisted)refresh();});document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible')refresh();});})();</script>`:''}
 ${session.shop?'<div id="cartSaveStatus" class="cartSaveStatus" role="status" aria-live="polite"></div>':''}
 <div id="toast" class="toast"></div>
 </body></html>`;
@@ -5680,10 +5697,12 @@ function orderListPickingProgress(o){
   const label=`Перевірено ${checked} із ${total} позицій`;
   return `<div class="orderListPickingProgress${total&&checked===total?' is-complete':''}" data-picking-checked="${checked}" data-picking-total="${total}"><div class="orderListPickingLabel"><span>${label}</span><span>${pct}%</span></div><div class="orderListPickingTrack" role="progressbar" aria-label="${label}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><span style="width:${pct}%"></span></div></div>`;
 }
-function adminOrderCard(o, products){
+function adminOrderCard(o, products, session, params){
   const itemCount=(o.items||[]).length;
+  const reviewParams=new URLSearchParams();for(const key of ['q','stage']){const v=params?.get(key);if(v)reviewParams.set(key,v);}
+  const reviewForm=session?`<form class="warehouseReviewForm" method="post" action="/admin/order-review"><input type="hidden" name="csrf" value="${esc(orderReviewToken(session))}"><input type="hidden" name="id" value="${esc(o.id)}"><input type="hidden" name="reviewed" value="${o.warehouseReviewedAt?'0':'1'}"><input type="hidden" name="q" value="${esc(reviewParams.get('q')||'')}"><input type="hidden" name="stage" value="${esc(reviewParams.get('stage')||'')}">${o.warehouseReviewedAt?'<span class="warehouseReviewMark">✓ Опрацьовано</span>':''}<button type="submit" class="secondary">${o.warehouseReviewedAt?'Скасувати позначку':'✓ Позначити опрацьованою'}</button></form>`:'';
   return `<details class="card order adminOrderGridCard adminOrderSummaryCard adminOrderCollapse" data-order-id="${esc(o.id)}" ontoggle="loadLazyOrderDetails(this)">
-  <summary class="adminOrderCollapseSummary hasPickingProgress"><div class="adminOrderCollapseMain"><div class="adminOrderCollapseArrow" aria-hidden="true">▸</div><div class="adminOrderTitle"><h3>${alcoholBadge(o)}Замовлення №${o.orderNo || o.id} · ${esc(o.shop)}</h3><div class="adminOrderMeta">${esc(o.createdAt)} · час Варшави · ${itemCount} ${itemCount===1?'позиція':(itemCount>=2&&itemCount<=4?'позиції':'позицій')}${o.pickingFinalizedAt?` · сформовано ${esc(o.pickingFinalizedAt)}`:''}${o.invoicePrintedAt?` · 🖨️ накладну надруковано ${esc(o.invoicePrintedAt)}`:''}</div></div></div><span class="status">${esc(o.status)}</span>${orderListPickingProgress(o)}</summary>
+  <summary class="adminOrderCollapseSummary hasPickingProgress"><div class="adminOrderCollapseMain"><div class="adminOrderCollapseArrow" aria-hidden="true">▸</div><div class="adminOrderTitle"><h3>${alcoholBadge(o)}Замовлення №${o.orderNo || o.id} · ${esc(o.shop)}</h3><div class="adminOrderMeta">${esc(o.createdAt)} · час Варшави · ${itemCount} ${itemCount===1?'позиція':(itemCount>=2&&itemCount<=4?'позиції':'позицій')}${o.pickingFinalizedAt?` · сформовано ${esc(o.pickingFinalizedAt)}`:''}${o.invoicePrintedAt?` · 🖨️ накладну надруковано ${esc(o.invoicePrintedAt)}`:''}</div></div></div><span class="status">${esc(o.status)}</span>${orderListPickingProgress(o)}${reviewForm}</summary>
   <div class="adminOrderCollapseBody" data-order-lazy data-url="/admin-orders/details?id=${encodeURIComponent(o.id)}"><div class="muted center" style="padding:18px 0 2px">Відкрийте замовлення, щоб завантажити позиції</div>
   </div></details>`;
 }
@@ -6287,6 +6306,8 @@ function requireProtectedSection(req,res,session,next){
 // CSRF tokens are only shown inside the password-protected settings page.
 // A per-process secret avoids writing a new field to the business database.
 const SETTINGS_CSRF_SECRET=crypto.randomBytes(32);
+function orderReviewToken(session){return crypto.createHmac('sha256',SETTINGS_CSRF_SECRET).update('order-review-v1:'+String(session.sid)).digest('hex');}
+function orderReviewValid(session,value){const token=String(value||'');return /^[a-f0-9]{64}$/.test(token)&&crypto.timingSafeEqual(Buffer.from(token,'hex'),Buffer.from(orderReviewToken(session),'hex'));}
 function settingsCsrfToken(session){
   return crypto.createHmac('sha256',SETTINGS_CSRF_SECRET)
     .update('settings-revoke-v1:'+String(session.sid)).digest('hex');
@@ -6563,7 +6584,7 @@ async function handleRequest(req,res){ try{ const url=new URL(req.url, `http://$
     if(!isValidShopInDb(db, shop)){ res.writeHead(400, {'Content-Type':'application/json; charset=utf-8'}); return res.end(JSON.stringify({ok:false})); }
     markDirectPeerRead(db, session, session.admin?shop:peer); db=readDb();
     res.writeHead(200, {'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});
-    return res.end(JSON.stringify({ok:true, html:directMessagesHtml(db, shop, !!session.admin, peer), unread:unreadCounts(db, session)}));
+    return res.end(JSON.stringify({ok:true, html:directMessagesHtml(db, shop, !!session.admin, peer), unread:{...unreadCounts(db,session),...(!session.admin?{notifications:notificationsCount(db,session)}:{})}}));
   }
   if(req.method==='POST' && url.pathname==='/messages/send'){
     if(!session.admin && !session.shop) return redirect(res,'/');
@@ -6604,7 +6625,8 @@ async function handleRequest(req,res){ try{ const url=new URL(req.url, `http://$
   }
 
   if(req.method==='GET' && url.pathname==='/admin-notifications'){ if(!requireAdmin(req,res,session))return; const page=notificationsPage(db,session); const seen=ensureReadState(db,'admin'); seen.notifications=nowMs(); writeDb(db); return send(res,layout('Сповіщення',page,session)); }
-  if(req.method==='GET' && url.pathname==='/notifications'){ if(!requireShop(req,res,session))return; const page=notificationsPage(db,session); const seen=ensureReadState(db,readerKey(session)); seen.notifications=nowMs(); writeDb(db); return send(res,layout('Сповіщення',page,session)); }
+  if(req.method==='GET' && url.pathname==='/notifications/state'){ if(!session.shop||session.admin)return sendJson(res,403,{ok:false}); return sendJson(res,200,{ok:true,unread:{...unreadCounts(db,session),notifications:notificationsCount(db,session)}}); }
+  if(req.method==='GET' && url.pathname==='/notifications'){ if(!requireShop(req,res,session))return; const page=notificationsPage(db,session); const seen=ensureReadState(db,readerKey(session)); seen.notifications=Math.max(Number(seen.notifications)||0,nowMs(),...notificationItems(db,session).map(n=>n.time)); writeDb(db); return send(res,layout('Сповіщення',page,session)); }
   if(req.method==='GET' && url.pathname==='/about'){ if(session.shop || session.admin){ markRead(db, session, 'announcements'); db=readDb(); } db.announcements=db.announcements||[]; return send(res, layout('Оголошення', `<section>${db.announcements.length?db.announcements.map(a=>`<div class="card announcementCard"><div class="announcementDate">${esc(a.createdAt || '')}</div><div class="announcementText">${esc(a.text || '')}</div></div>`).join(''):'<div class="card center">Оголошень поки немає</div>'}</section>`, session)); }
   if(req.method==='GET' && url.pathname==='/contacts') return redirect(res, session.admin?'/admin-messages':'/messages');
   if(req.method==='GET' && url.pathname==='/chat/messages'){ if(!canUseChat(db, session)){ res.writeHead(403, {'Content-Type':'application/json; charset=utf-8'}); return res.end(JSON.stringify({ok:false})); } markRead(db, session, 'chat'); db=readDb(); res.writeHead(200, {'Content-Type':'application/json; charset=utf-8', 'Cache-Control':'no-store'}); return res.end(JSON.stringify({ok:true, html:chatMessagesHtml(db, !!session.admin)})); }
@@ -6691,10 +6713,6 @@ async function handleRequest(req,res){ try{ const url=new URL(req.url, `http://$
 <div class="layout2">
   <aside class="card side catSideNew">
     <div class="catSideHead">
-      <a href="/writeoffs" class="woCatLink" data-catalog-navigation>
-        <span class="catAllIcon" aria-hidden="true"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h4M9 12h6M9 16h6"/></svg></span>
-        <span class="catAllLabel">Списання товарів</span>
-      </a>
       <a href="/catalog" data-catalog-navigation class="catAllLink ${!cat&&!onlyNew&&!onlyFavorites?'catAllActive':''}">
         <span class="catAllIcon">📦</span>
         <span class="catAllLabel">Усі товари</span>
@@ -6713,11 +6731,6 @@ async function handleRequest(req,res){ try{ const url=new URL(req.url, `http://$
         <span class="catCardLbl">${esc(c)}</span>
         <span class="catCardCnt">${db.products.filter(p=>!p.hidden&&p.category===c).length}</span>
       </a>`).join('')}
-      <a href="/catalog?favorites=1" data-catalog-navigation class="catCardNew ${onlyFavorites?'catCardActive':''}">
-        <span class="catIconNew" style="background:rgba(245,158,11,.10);box-shadow:0 3px 10px rgba(245,158,11,.18),inset 0 1px 0 rgba(255,255,255,.75)"><span class="catFavoriteIcon">★</span></span>
-        <span class="catCardLbl">Обрані товари</span>
-        <span class="catCardCnt" data-favorite-count>${favoriteIds.size}</span>
-      </a>
     </div>
     <div class="catSearch">
       <span class="catSearchIcon">🔍</span>
@@ -6858,7 +6871,7 @@ async function handleRequest(req,res){ try{ const url=new URL(req.url, `http://$
     let itemQty=0;
     if(p){const item=session.cart.find(x=>String(x.id)===String(p.id));if(item)item.qty=Number(item.qty||0)+delta;else session.cart.push({...copyProductFields(p),qty:delta});itemQty=(session.cart.find(x=>String(x.id)===String(p.id))||{}).qty||0;saveCart(session);}
     const count=session.cart.reduce((a,i)=>a+Number(i.qty||0),0);
-    if(req.headers['x-requested-with']==='fetch'){res.writeHead(200,{'Content-Type':'application/json; charset=utf-8'});return res.end(JSON.stringify({ok:true,count,positions:session.cart.length,id:String(b.id),itemQty,result:productResultText(p,itemQty),catalogTotal:productCatalogTotalText(p,itemQty)}));}
+    if(req.headers['x-requested-with']==='fetch'){res.writeHead(200,{'Content-Type':'application/json; charset=utf-8'});return res.end(JSON.stringify({ok:true,count,positions:session.cart.length,basketCounts:shopDesktop.basketCounts(session.cart,db.products),id:String(b.id),itemQty,result:productResultText(p,itemQty),catalogTotal:productCatalogTotalText(p,itemQty)}));}
     return redirect(res,req.headers.referer||'/catalog');
   }
   if(req.method==='GET' && url.pathname==='/orders/history-chunk'){
@@ -6887,10 +6900,10 @@ async function handleRequest(req,res){ try{ const url=new URL(req.url, `http://$
     if(item){const next=Number(item.qty||0)+delta;if(!Number.isFinite(next))return sendJson(res,400,{ok:false,error:'Некоректна кількість',id:String(b.id),saved:false});item.qty=next;if(item.qty<1)session.cart=session.cart.filter(x=>String(x.id)!==String(b.id));}
     saveCart(session);
     const count=session.cart.reduce((a,i)=>a+Number(i.qty||0),0),itemQty=(session.cart.find(x=>String(x.id)===String(b.id))||{}).qty||0;
-    if(req.headers['x-requested-with']==='fetch'){res.writeHead(200,{'Content-Type':'application/json; charset=utf-8'});return res.end(JSON.stringify({ok:true,count,positions:session.cart.length,id:String(b.id),itemQty,result:productResultText(displayItem,itemQty),catalogTotal:productCatalogTotalText(displayItem,itemQty)}));}
+    if(req.headers['x-requested-with']==='fetch'){res.writeHead(200,{'Content-Type':'application/json; charset=utf-8'});return res.end(JSON.stringify({ok:true,count,positions:session.cart.length,basketCounts:shopDesktop.basketCounts(session.cart,db.products),id:String(b.id),itemQty,result:productResultText(displayItem,itemQty),catalogTotal:productCatalogTotalText(displayItem,itemQty)}));}
     return redirect(res,'/cart');
   }
-  if(req.method==='POST' && url.pathname==='/cart/remove'){ if(!requireShop(req,res,session)) return; const b=await body(req); db=readDb(); loadCartForSession(session,db); session.cart=session.cart.filter(x=>String(x.id)!==String(b.id)); saveCart(session); const count=session.cart.reduce((a,i)=>a+Number(i.qty||0),0); if(req.headers['x-requested-with']==='fetch'){ res.writeHead(200, {'Content-Type':'application/json; charset=utf-8'}); return res.end(JSON.stringify({ok:true,count,positions:session.cart.length,id:String(b.id),itemQty:0})); } return redirect(res,'/cart'); }
+  if(req.method==='POST' && url.pathname==='/cart/remove'){ if(!requireShop(req,res,session)) return; const b=await body(req); db=readDb(); loadCartForSession(session,db); session.cart=session.cart.filter(x=>String(x.id)!==String(b.id)); saveCart(session); const count=session.cart.reduce((a,i)=>a+Number(i.qty||0),0); if(req.headers['x-requested-with']==='fetch'){ res.writeHead(200, {'Content-Type':'application/json; charset=utf-8'}); return res.end(JSON.stringify({ok:true,count,positions:session.cart.length,basketCounts:shopDesktop.basketCounts(session.cart,db.products),id:String(b.id),itemQty:0})); } return redirect(res,'/cart'); }
   if(req.method==='POST' && url.pathname==='/cart/clear'){ if(!requireShop(req,res,session)) return; const b=await body(req);const kind=String(b.kind||'');if(!validKind(kind))return sendJson(res,400,{ok:false,error:'Оберіть кошик'});db=readDb();loadCartForSession(session,db);session.cart=splitCart(session.cart,db.products)[kind==='main'?'alcohol':'main'];saveCart(session);if(req.headers['x-requested-with']==='fetch')return sendJson(res,200,{ok:true,clearedKind:kind,count:session.cart.reduce((a,i)=>a+Number(i.qty||0),0),positions:session.cart.length});return redirect(res,'/cart?kind='+kind); }
 
   if(req.method==='GET' && url.pathname==='/order-edit'){
@@ -7043,6 +7056,12 @@ async function handleRequest(req,res){ try{ const url=new URL(req.url, `http://$
   if(req.method==='GET' && url.pathname==='/admin-logout'){ session.admin=false; session.protectedSectionsUnlocked=false; session.protectedSectionActive=''; session.protectedSectionTicket=''; session.protectedSectionTarget=''; saveSession(session); return redirect(res,'/'); }
   if(req.method==='GET' && url.pathname==='/admin-protected'){ if(!requireAdmin(req,res,session)) return; const next=safeProtectedNext(url.searchParams.get('next')); const error=url.searchParams.get('error')==='wrong'?'Невірний пароль. Спробуйте ще раз.':''; return send(res,layout('Захищений розділ',protectedSectionsPage(next,error),session)); }
   if(req.method==='POST' && url.pathname==='/admin-protected-unlock'){ if(!requireAdmin(req,res,session)) return; const b=await body(req); const next=safeProtectedNext(b.next); if(String(b.password||'')!==PROTECTED_SECTIONS_PASSWORD) return redirect(res,`/admin-protected?next=${encodeURIComponent(next)}&error=wrong`); const ticket=crypto.randomBytes(24).toString('hex'); session.protectedSectionActive=''; session.protectedSectionTicket=ticket; session.protectedSectionTarget=next; return redirect(res,`${next}?protectedTicket=${encodeURIComponent(ticket)}`); }
+  if(req.method==='GET' && url.pathname==='/admin-control'){
+    if(!requireAdmin(req,res,session)) return;
+    session.protectedSectionActive=''; session.protectedSectionTicket=''; session.protectedSectionTarget='';
+    const sections=[['⚙️','Налаштування сайту','Логотип, телефон, керування сеансами','/admin-system-settings'],['🏪','Налаштування магазинів','Магазини, працівники, логіни та паролі','/admin-settings'],['💾','Резервна копія','База даних, фотографії та робочі години','/admin-backup'],['🛢️','Налаштування кег','Типи кег і застава','/admin-keg-types']];
+    return send(res,layout('Налаштування',`<div class="adminShell">${adminMenu()}<section><h1>Налаштування</h1><p class="muted">Керування сайтом в одному місці. Захищені розділи потребують пароля.</p><div class="warehouseControlGrid">${sections.map(([icon,title,desc,href])=>`<a class="card warehouseControlCard" href="${href}"><strong>${icon} ${title} 🔒</strong><span>${desc}</span></a>`).join('')}</div></section></div>`,session));
+  }
   if(req.method==='GET' && url.pathname==='/admin-system-settings'){
     if(!requireProtectedSection(req,res,session,'/admin-system-settings')) return;
     res.setHeader('Cache-Control','no-store');
@@ -7086,7 +7105,7 @@ async function handleRequest(req,res){ try{ const url=new URL(req.url, `http://$
     res.setHeader('Cache-Control','no-store');
     return send(res,layout('Сеанси складу завершено',sessionRevokedPage(),{admin:false,shop:null,cart:[]}));
   }
-  if(req.method==='GET' && url.pathname==='/admin'){ if(!requireAdmin(req,res,session)) return; session.protectedSectionActive=''; session.protectedSectionTicket=''; session.protectedSectionTarget=''; return send(res, layout('Кабінет складу', adminCabinetPage(db), session)); }
+  if(req.method==='GET' && url.pathname==='/admin'){ if(!requireAdmin(req,res,session)) return; session.protectedSectionActive=''; session.protectedSectionTicket=''; session.protectedSectionTarget=''; return redirect(res,'/admin-orders'); }
   if(req.method==='GET' && url.pathname==='/admin-statistics'){ if(!requireAdmin(req,res,session)) return; res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store, no-cache, must-revalidate','Pragma':'no-cache'}); return res.end(layout('Статистика',statisticsPage(db,url),session)); }
   if(req.method==='GET' && url.pathname==='/admin-statistics.xlsx'){ if(!requireAdmin(req,res,session)) return; const xlsx=statisticsXlsx(db,url); res.writeHead(200,{'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':contentDispositionXlsx(`statystyka-towarow_${exportFileDate()}.xlsx`),'Cache-Control':'no-store'}); return res.end(xlsx); }
   if(req.method==='GET' && url.pathname==='/admin-market'){ if(!requireAdmin(req,res,session))return; return send(res,layout('Ринок',marketActivePage(db,url),session)); }
@@ -7284,7 +7303,7 @@ async function handleRequest(req,res){ try{ const url=new URL(req.url, `http://$
     const orders=warehouseDesktop.orderFilter((db.orders||[]).slice().sort((a,b)=>(Number(b.id)||0)-(Number(a.id)||0)),url.searchParams,todayIsoWarsaw());
     const offset=Math.max(0,Math.min(orders.length,parseInt(url.searchParams.get('offset')||'0',10)||0));
     const chunk=orders.slice(offset,offset+ORDER_PAGE_SIZE),nextOffset=offset+chunk.length;
-    return sendJson(res,200,{ok:true,html:chunk.map(o=>adminOrderCard(o,db.products)).join(''),nextOffset,total:orders.length,hasMore:nextOffset<orders.length});
+    return sendJson(res,200,{ok:true,html:chunk.map(o=>adminOrderCard(o,db.products,session,url.searchParams)).join(''),nextOffset,total:orders.length,hasMore:nextOffset<orders.length});
   }
   if(req.method==='GET' && url.pathname==='/admin-orders/details'){
     if(!requireAdmin(req,res,session)) return;
@@ -7297,14 +7316,24 @@ async function handleRequest(req,res){ try{ const url=new URL(req.url, `http://$
     ensureOrderNumbers(db);
     const orders=warehouseDesktop.orderFilter((db.orders||[]).slice().sort((a,b)=>(Number(b.id)||0)-(Number(a.id)||0)),url.searchParams,todayIsoWarsaw());
     const first=orders.slice(0,ORDER_PAGE_SIZE),hasMore=first.length<orders.length;
-    const content=`<div class="adminShell">${adminMenu()}<section><h1>Замовлення</h1>${warehouseDesktop.cards(db,todayIsoWarsaw())}${warehouseDesktop.searchForm(url.searchParams,esc)}<div id="adminOrdersList">${first.length?first.map(o=>adminOrderCard(o,db.products)).join(''):'<div class="card center"><p class="muted">Замовлень не знайдено</p></div>'}</div><div class="center" data-order-load-wrap style="padding:10px 0 20px;${hasMore?'':'display:none'}"><button type="button" class="btn secondary" data-url="/admin-orders/chunk" data-target="adminOrdersList" data-offset="${first.length}" onclick="loadMoreOrderCards(this)">Показати ще 20 замовлень</button><div class="muted" data-order-progress style="font-size:12px;margin-top:8px">Показано ${first.length} із ${orders.length}</div></div></section></div>`;
+    const content=`<div class="adminShell">${adminMenu()}<section><h1>Замовлення</h1>${warehouseDesktop.cards(db,todayIsoWarsaw())}${warehouseDesktop.searchForm(url.searchParams,esc)}<div id="adminOrdersList">${first.length?first.map(o=>adminOrderCard(o,db.products,session,url.searchParams)).join(''):'<div class="card center"><p class="muted">Замовлень не знайдено</p></div>'}</div><div class="center" data-order-load-wrap style="padding:10px 0 20px;${hasMore?'':'display:none'}"><button type="button" class="btn secondary" data-url="/admin-orders/chunk" data-target="adminOrdersList" data-offset="${first.length}" onclick="loadMoreOrderCards(this)">Показати ще 20 замовлень</button><div class="muted" data-order-progress style="font-size:12px;margin-top:8px">Показано ${first.length} із ${orders.length}</div></div></section></div>`;
     return send(res,layout('Склад — Замовлення',content,session));
   }
   if(req.method==='GET' && url.pathname==='/admin-order-picking'){ if(!requireAdmin(req,res,session)) return; ensureOrderNumbers(db); const id=url.searchParams.get('id')||''; const o=(db.orders||[]).find(x=>String(x.id)===String(id)); if(!o) return notFound(res); return send(res, layout(`Збирання замовлення №${o.orderNo||o.id}`, `<div class="adminShell">${adminMenu()}<section><div class="actions" style="margin-bottom:14px"><a class="btn secondary" href="/admin-orders">← До замовлень</a></div>${adminOrderPickingCard(o,db.products)}</section></div>`, session)); }
+  if(req.method==='POST' && url.pathname==='/admin/order-review'){
+    if(!requireAdmin(req,res,session)) return;
+    const b=await body(req); if(!orderReviewValid(session,b.csrf))return sendJson(res,403,{ok:false,error:'Невірний токен запиту'});
+    if(!['0','1'].includes(b.reviewed))return sendJson(res,400,{ok:false,error:'Невірна дія'});
+    const o=(db.orders||[]).find(x=>String(x.id)===String(b.id));if(!o)return sendJson(res,404,{ok:false,error:'Замовлення не знайдено'});
+    if(b.reviewed==='1'){if(!o.warehouseReviewedAt)o.warehouseReviewedAt=warsawTime();}else delete o.warehouseReviewedAt;
+    writeDb(db);
+    const q=new URLSearchParams();for(const key of ['q','stage']){if(typeof b[key]==='string'&&b[key])q.set(key,b[key].slice(0,120));}
+    return redirect(res,'/admin-orders'+(q.size?'?'+q.toString():''));
+  }
   if(req.method==='POST' && url.pathname==='/admin/order-status'){ if(!requireAdmin(req,res,session)) return; const b=await body(req); const o=db.orders.find(x=>String(x.id)===String(b.id)); if(o) o.status=String(b.status||'Нове'); writeDb(db); if(req.headers['x-requested-with']==='fetch'){ res.writeHead(200,{'Content-Type':'application/json; charset=utf-8'}); return res.end(JSON.stringify({ok:true,html:adminOrderPickingCard(o,db.products)})); } return redirect(res,'/admin-orders'); }
   if(req.method==='POST' && url.pathname==='/admin/order-delete'){ if(!requireAdmin(req,res,session)) return; const b=await body(req); db.orders=db.orders.filter(x=>String(x.id)!==String(b.id)); writeDb(db); if(req.headers['x-requested-with']==='fetch'){ res.writeHead(200,{'Content-Type':'application/json; charset=utf-8'}); return res.end(JSON.stringify({ok:true,removed:true})); } return redirect(res,'/admin-orders'); }
-  if(req.method==='POST' && url.pathname==='/admin/order-items-apply'){ if(!requireAdmin(req,res,session)) return; const b=await body(req); const o=db.orders.find(x=>String(x.id)===String(b.id)); if(o){ if(validKind(o.cartKind))return sendJson(res,400,{ok:false,error:'Використайте редактор замовлення для розділених заявок'});  try{ const items=JSON.parse(String(b.itemsJson||'[]')); o.items=items.map(i=>{ const old=(o.items||[]).find(x=>String(x.id)===String(i.id||'')); const category=String(i.category||''); const hasDeposit=!!(old&&old.hasDeposit)&&canHaveDeposit(category); return {id:String(i.id||''),name:String(i.name||''),category,weight:String(i.weight||''),qty:Math.max(1,Number(i.qty||1)),resultUnit:normalizeUnit((old&&old.resultUnit)||i.resultUnit),packUnit:normalizeUnit((old&&old.packUnit)||i.packUnit||i.resultUnit),hasDeposit}; }); o.kegItems=captureOrderKegItems(db,o.items); writeDb(db); } catch(e){} } if(req.headers['x-requested-with']==='fetch'){ res.writeHead(200,{'Content-Type':'application/json; charset=utf-8'}); return res.end(JSON.stringify({ok:true,html:o?adminOrderCard(o,db.products):''})); } return redirect(res,'/admin-orders'); }
-  if(req.method==='POST' && url.pathname==='/admin/order-item-add'){ if(!requireAdmin(req,res,session)) return; const b=await body(req); const o=db.orders.find(x=>String(x.id)===String(b.id)); if(o){ const p=db.products.find(x=>String(x.id)===String(b.productId)); if(p){ if(!orderAllows(o,p))return sendJson(res,400,{ok:false,error:'Цей товар належить до іншого кошика'});  const qty=Math.max(1,Number(b.qty||1)); const exist=o.items&&o.items.find(i=>String(i.id)===String(p.id)); if(exist)exist.qty+=qty; else { o.items=o.items||[]; o.items.push({...copyProductFields(p),qty}); } o.kegItems=captureOrderKegItems(db,o.items); writeDb(db); } } if(req.headers['x-requested-with']==='fetch'){ res.writeHead(200,{'Content-Type':'application/json; charset=utf-8'}); return res.end(JSON.stringify({ok:true,html:o?adminOrderCard(o,db.products):''})); } return redirect(res,'/admin-orders'); }
+  if(req.method==='POST' && url.pathname==='/admin/order-items-apply'){ if(!requireAdmin(req,res,session)) return; const b=await body(req); const o=db.orders.find(x=>String(x.id)===String(b.id)); if(o){ if(validKind(o.cartKind))return sendJson(res,400,{ok:false,error:'Використайте редактор замовлення для розділених заявок'});  try{ const items=JSON.parse(String(b.itemsJson||'[]')); o.items=items.map(i=>{ const old=(o.items||[]).find(x=>String(x.id)===String(i.id||'')); const category=String(i.category||''); const hasDeposit=!!(old&&old.hasDeposit)&&canHaveDeposit(category); return {id:String(i.id||''),name:String(i.name||''),category,weight:String(i.weight||''),qty:Math.max(1,Number(i.qty||1)),resultUnit:normalizeUnit((old&&old.resultUnit)||i.resultUnit),packUnit:normalizeUnit((old&&old.packUnit)||i.packUnit||i.resultUnit),hasDeposit}; }); o.kegItems=captureOrderKegItems(db,o.items); writeDb(db); } catch(e){} } if(req.headers['x-requested-with']==='fetch'){ res.writeHead(200,{'Content-Type':'application/json; charset=utf-8'}); return res.end(JSON.stringify({ok:true,html:o?adminOrderCard(o,db.products,session,url.searchParams):''})); } return redirect(res,'/admin-orders'); }
+  if(req.method==='POST' && url.pathname==='/admin/order-item-add'){ if(!requireAdmin(req,res,session)) return; const b=await body(req); const o=db.orders.find(x=>String(x.id)===String(b.id)); if(o){ const p=db.products.find(x=>String(x.id)===String(b.productId)); if(p){ if(!orderAllows(o,p))return sendJson(res,400,{ok:false,error:'Цей товар належить до іншого кошика'});  const qty=Math.max(1,Number(b.qty||1)); const exist=o.items&&o.items.find(i=>String(i.id)===String(p.id)); if(exist)exist.qty+=qty; else { o.items=o.items||[]; o.items.push({...copyProductFields(p),qty}); } o.kegItems=captureOrderKegItems(db,o.items); writeDb(db); } } if(req.headers['x-requested-with']==='fetch'){ res.writeHead(200,{'Content-Type':'application/json; charset=utf-8'}); return res.end(JSON.stringify({ok:true,html:o?adminOrderCard(o,db.products,session,url.searchParams):''})); } return redirect(res,'/admin-orders'); }
   if(req.method==='GET' && url.pathname==='/admin-missing-products'){ if(!requireAdmin(req,res,session)) return; return send(res, layout('Склад — Відсутні товари', adminMissingProductsPage(db), session)); }
   if(req.method==='POST' && url.pathname==='/admin-missing-products/clear'){ if(!requireAdmin(req,res,session)) return; db.missingProductsClearedAtMs=nowMs(); db.missingProductAlerts={}; writeDb(db); return redirect(res,'/admin-missing-products'); }
   if(req.method==='POST' && url.pathname==='/admin-missing-products/in-stock'){ if(!requireAdmin(req,res,session)) return; const b=await body(req); const productId=String(b.productId||''); if(productId) clearMissingProductAlert(db,productId); writeDb(db); return redirect(res,'/admin-missing-products'); }
