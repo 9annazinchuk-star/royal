@@ -1,0 +1,20 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),net=require('node:net');
+const {spawn}=require('node:child_process');
+(async()=>{const dir=fs.mkdtempSync(path.join(os.tmpdir(),'taranka-progress-'));let server,logs='';try{
+ const listener=net.createServer();await new Promise(r=>listener.listen(0,'127.0.0.1',r));const port=listener.address().port;await new Promise(r=>listener.close(r));
+ const items=Array.from({length:3},(_,i)=>({id:'p'+i,name:'Test product '+i,category:'Напої',weight:'1',resultUnit:'szt',packUnit:'szt',qty:5}));
+ const seed={products:items,orders:[{id:'928',orderNo:928,shop:'Test',status:'Нове',items},{id:'929',orderNo:929,shop:'Test',status:'Сформовано для друку',pickingFinalizedAt:'2026-12-20',items},{id:'930',orderNo:930,shop:'Test',status:'Збирається',items,pickingItems:{p0:{status:'present',actualTotal:3},'idx:1':{status:'absent',actualTotal:0}}},{id:'931',orderNo:931,shop:'Test',status:'Нове',items:[]}],shops:[{id:'s1',name:'Test',login:'test'}],sessions:{admin:{admin:true},shop:{shop:'Test'}}};
+ fs.writeFileSync(path.join(dir,'db.json'),JSON.stringify(seed));
+ server=spawn(process.execPath,[path.join(__dirname,'../server.cjs')],{env:{...process.env,PORT:String(port),DATA_DIR:dir,UPLOADS_DIR:path.join(dir,'uploads')},stdio:['ignore','pipe','pipe']});server.stdout.on('data',d=>logs+=d);server.stderr.on('data',d=>logs+=d);
+ const base='http://127.0.0.1:'+port;let up=false;for(let i=0;i<80;i++){try{if((await fetch(base+'/healthz')).ok){up=true;break}}catch{}await new Promise(r=>setTimeout(r,100))}assert.ok(up,'server startup');
+ const get=async(url,sid='admin')=>{const r=await fetch(base+url,{headers:{cookie:'sid='+sid},redirect:'manual'});assert.equal(r.status,200,url);return r.text()};
+ const post=async(url,data)=>{const r=await fetch(base+url,{method:'POST',headers:{cookie:'sid=admin','content-type':'application/x-www-form-urlencoded','x-requested-with':'fetch'},body:new URLSearchParams(data)});assert.equal(r.status,200,url);return r.json()};
+ const check=async(id,checked,total)=>{for(const url of ['/admin-orders','/admin-orders/chunk?offset=0']){const raw=await get(url),html=url.includes('/chunk')?JSON.parse(raw).html:raw;const card=html.split('data-order-id="'+id+'"')[1].split('</details>')[0];assert.ok(card.includes(`data-picking-checked="${checked}" data-picking-total="${total}"`));assert.ok(card.includes(`aria-valuenow="${total?Math.round(checked*100/total):0}"`));assert.equal(card.includes('orderListPickingProgress is-complete'),total>0&&checked===total);}};
+ await check('928',0,3);await check('929',3,3);await check('930',2,3);await check('931',0,0);
+ const pick=(idx,status,actualTotal)=>post('/admin/order-picking-update',{id:'928',itemKey:'idx:'+idx,status,actualTotal:String(actualTotal)});
+ await pick(0,'present',3);await check('928',1,3);await pick(1,'absent',0);await check('928',2,3);await pick(2,'present',5);await check('928',3,3);
+ await post('/admin/order-picking-finalize',{id:'928'});await check('928',3,3);await post('/admin/order-picking-reopen',{id:'928'});await check('928',3,3);
+ assert.doesNotMatch(await get('/catalog','shop'),/class="orderListPickingProgress/);
+ console.log('PASS: list and pagination progress 0/3, 1/3, 2/3 (absent included), 3/3, finalized, reopened, legacy keys, empty order, shop unaffected');
+}catch(e){console.error(logs);throw e}finally{if(server){server.kill();await new Promise(r=>server.once('exit',r))}fs.rmSync(dir,{recursive:true,force:true})}})().catch(e=>{console.error(e);process.exitCode=1});
