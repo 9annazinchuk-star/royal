@@ -2,7 +2,7 @@
 const shopDesktop=require('./desktop-shop.cjs');
 const paths={menu:'<path d="M4 6h16M4 12h16M4 18h16"/>',close:'<path d="m6 6 12 12M18 6 6 18"/>',cart:'<path d="M3 3h2l2.2 12h11.6l2-8H6"/><circle cx="9" cy="20" r="1.3"/><circle cx="18" cy="20" r="1.3"/>',bell:'<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/>',orders:'<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V2h6v2M9 10h6M9 14h6M9 18h4"/>'};
 function icon(key){return '<svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+paths[key]+'</svg>'}
-function buildMobileNavigation({session,unread,count,notifications,pending,adminMessages,callButton,esc,badgeCount,badge,logo,chatAllowed,approvalPending=0,shopBasketCounts={main:0,alcohol:0}}){
+function buildMobileNavigation({session,unread,count,notifications,pending,adminMessages,callButton,esc,badgeCount,badge,logo,chatAllowed,approvalPending=0,shopBasketCounts={main:0,alcohol:0},shopCategoryHtml=""}){
  if(!session.admin&&!session.shop)return {toggle:'',quick:'',drawer:''};
  const admin=!!session.admin;
  const role=admin?'Склад':String(session.shop);
@@ -20,7 +20,7 @@ function buildMobileNavigation({session,unread,count,notifications,pending,admin
  const link=([symbol,label,href,extra='',attrs=''])=>`<a class="mobileDrawerLink${href.includes('kind=alcohol')?' mobileDrawerAlcohol':''}" href="${esc(href)}" ${attrs}><span class="mobileDrawerIcon" aria-hidden="true">${symbol}</span><span class="mobileDrawerLabel">${label}</span>${extra}<span class="mobileDrawerArrow" aria-hidden="true">›</span></a>`;
  const desktopGroups=admin?groups:[];
  const desktopLink=([symbol,label,href,extra='',attrs=''])=>`<a class="warehouseSidebarLink${href==='/admin-logout'?' warehouseSidebarExit':''}" href="${esc(href)}" title="${esc(label)}" aria-label="${esc(label)}" ${attrs}><span class="warehouseSidebarIcon" aria-hidden="true">${symbol}</span><span class="warehouseSidebarLabel">${label}</span>${extra}</a>`;
- const shopPC=admin?{}:shopDesktop.build({groups,esc,counts:shopBasketCounts,unread,notifications,badgeCount,icon});
+ const shopPC=admin?{}:shopDesktop.build({groups,esc,counts:shopBasketCounts,unread,notifications,badgeCount,icon,categoryHtml:shopCategoryHtml});
  return {
  shopDesktop:shopPC.sidebar||'',shopDesktopQuick:shopPC.quick||'',
  desktop:admin?`<aside class="warehouseDesktopSidebar" aria-label="Розділи складу"><div class="warehouseSidebarHead"><strong>Кабінет складу</strong><button class="warehouseSidebarToggle" type="button" aria-label="Згорнути меню" aria-expanded="true">«</button></div><nav class="warehouseSidebarScroll">${desktopGroups.map(([label,items])=>`<section class="warehouseSidebarGroup"><h2>${label}</h2>${items.map(desktopLink).join('')}</section>`).join('')}${desktopLink(['↪','Вийти','/admin-logout'])}</nav></aside>`:'',
@@ -45,10 +45,12 @@ const css=`
  .mobileQuick .notifBadge,.mobileCartCounter{position:absolute;top:0;right:0;min-width:17px;height:17px;padding:0 4px;margin:0;font:800 10px/17px Inter,system-ui,sans-serif;text-align:center;border-radius:12px;background:#dc264d;color:white;max-width:42px;overflow:hidden}
  .mobileCartCounter{background:#2563eb}
  html.mobileNavReady .mobileCabinetShortcut,html.mobileNavReady .mobileBackToCabinet,html.mobileNavReady .floatingCartButton,html.mobileNavReady .catalogControls .cartGoto{display:none!important}
- html.mobileNavReady .catalogControls:has(> .mobileCabinetShortcut){display:none!important}
+ html.mobileNavReady .catalogControls{display:none!important}
  html.mobileNavReady .adminHomeShell .adminCabinetCards,html.mobileNavReady .shopCabinetCards{display:none!important}
  html.mobileNavReady .mobileDrawerHomeQuick{display:flex!important;align-items:center;gap:8px;margin:12px 0 18px;max-width:100%;width:fit-content}
- html.mobileNavReady .mobileDrawer[open]{display:flex!important;flex-direction:column;position:fixed;inset:0 auto 0 0;margin:0;width:min(86vw,340px);max-width:100%;height:100%;height:100dvh;max-height:100%;padding:0;border:0;border-radius:0 18px 18px 0;background:#fff;color:#0f172a;box-shadow:12px 0 40px #0f172a24;overflow:hidden;animation:tarankaDrawerIn .19s ease-out both}
+ html.mobileNavReady .mobileDrawer[open]{display:flex!important;flex-direction:column;position:fixed;inset:0 auto 0 0;margin:0;width:min(86vw,340px);max-width:100%;height:100%;height:100dvh;max-height:100%;padding:0;border:0;border-radius:0 18px 18px 0;background:#fff;color:#0f172a;box-shadow:12px 0 40px #0f172a24;overflow:hidden}
+ html.mobileNavReady .mobileDrawer[open].mobileDrawerOpening{animation:tarankaDrawerIn .19s ease-out both}
+ .mobileDrawer:not([open]){display:none!important}
  .mobileDrawer::backdrop{background:rgba(15,23,42,.48)}
  html.mobileNavOpen,html.mobileNavOpen body{overflow:hidden;overscroll-behavior:none}
  .mobileDrawerHead{display:flex;align-items:center;gap:8px;flex-shrink:0;padding:14px 12px;border-bottom:1px solid #e2e8f0}
@@ -62,23 +64,31 @@ const css=`
  .mobileDrawerLink[aria-current=page]{background:#eff6ff;color:#1d4ed8}.mobileDrawerLink:active{background:#e2e8f0}.mobileDrawerAlcohol .mobileDrawerLabel,.mobileDrawerExit .mobileDrawerLink{color:#b91c1c}.mobileDrawerExit{border:0}
  #orderHistoryList{scroll-margin-top:100px}
  @keyframes tarankaDrawerIn{from{transform:translateX(-100%)}to{transform:translateX(0)}}
- @media(prefers-reduced-motion:reduce){html.mobileNavReady .mobileDrawer[open]{animation:none}}
+ @media(prefers-reduced-motion:reduce){html.mobileNavReady .mobileDrawer[open].mobileDrawerOpening{animation:none}}
 }
 @media print{.mobileDrawer,.mobileDrawerToggle,.mobileQuickLinks,.mobileDrawerHomeQuick{display:none!important}}
 `;
+// Apply the mobile header layout before the first paint, only on browsers supporting dialog.
+const bootstrap=`(function(){if(typeof HTMLDialogElement!=='undefined'&&typeof HTMLDialogElement.prototype.showModal==='function')document.documentElement.classList.toggle('mobileNavReady',matchMedia('(max-width:700px)').matches);})();`;
 const client=`(function(){
  const root=document.documentElement, drawer=document.getElementById('tarankaMobileDrawer'), toggle=document.querySelector('.mobileDrawerToggle');
- if(!drawer||!toggle||typeof drawer.showModal!=='function')return;
+ if(!drawer||!toggle||typeof drawer.showModal!=='function'){root.classList.remove('mobileNavReady','mobileNavOpen');return;}
  const media=window.matchMedia('(max-width:700px)');
- function close(){if(drawer.open)drawer.close();}
+ function closedState(){drawer.classList.remove('mobileDrawerOpening');root.classList.remove('mobileNavOpen');toggle.setAttribute('aria-expanded','false');}
+ function close(restoreFocus=false){const wasOpen=drawer.open;closedState();if(wasOpen)drawer.close();if(wasOpen&&restoreFocus&&media.matches)toggle.focus({preventScroll:true});}
  function sync(){root.classList.toggle('mobileNavReady',media.matches);if(!media.matches)close();}
- toggle.addEventListener('click',function(){if(!media.matches||drawer.open)return;drawer.showModal();root.classList.add('mobileNavOpen');toggle.setAttribute('aria-expanded','true');});
- drawer.querySelector('.mobileDrawerClose').addEventListener('click',close);
- drawer.addEventListener('click',function(e){if(e.target===drawer)close();else if(e.target.closest('a'))close();});
- drawer.addEventListener('close',function(){root.classList.remove('mobileNavOpen');toggle.setAttribute('aria-expanded','false');if(media.matches)toggle.focus({preventScroll:true});});
- window.addEventListener('pageshow',function(){close();sync();});
+ // Only an explicit press can open or animate the drawer.
+ toggle.addEventListener('click',function(){if(!media.matches||drawer.open)return;drawer.classList.add('mobileDrawerOpening');drawer.showModal();root.classList.add('mobileNavOpen');toggle.setAttribute('aria-expanded','true');});
+ drawer.addEventListener('animationend',function(e){if(e.target===drawer)drawer.classList.remove('mobileDrawerOpening');});
+ drawer.querySelector('.mobileDrawerClose').addEventListener('click',function(){close(true);});
+ // Close before normal link handlers and before the browser snapshots this page.
+ drawer.addEventListener('click',function(e){if(e.target===drawer)close(true);else if(e.target.closest('a'))close();},true);
+ drawer.addEventListener('cancel',function(e){e.preventDefault();close(true);});
+ drawer.addEventListener('close',function(){if(!drawer.open)closedState();});
+ window.addEventListener('pagehide',function(){close();});
+ window.addEventListener('pageshow',function(e){if(e.persisted)close();sync();});
  if(media.addEventListener)media.addEventListener('change',sync);else media.addListener(sync);
  const current=new URL(location.href);drawer.querySelectorAll('a.mobileDrawerLink').forEach(function(a){const dest=new URL(a.href);if(dest.origin!==current.origin||dest.pathname!==current.pathname)return;if(dest.hash){if(dest.hash===current.hash)a.setAttribute('aria-current','page');return;}if(dest.search===current.search||(dest.pathname==='/catalog'&&!dest.search&&!current.searchParams.has('new')&&!current.searchParams.has('favorites')))a.setAttribute('aria-current','page');});
- sync();
+ close();sync();
 })();`;
-module.exports={buildMobileNavigation,css};
+module.exports={buildMobileNavigation,css,bootstrap};
