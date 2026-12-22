@@ -1,0 +1,21 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),net=require('node:net');
+const {spawn}=require('node:child_process'),{basketCounts}=require('../desktop-shop.cjs');
+(async()=>{const dir=fs.mkdtempSync(path.join(os.tmpdir(),'taranka-shop-desktop-'));let server,logs='';try{
+ const sock=net.createServer();await new Promise(r=>sock.listen(0,'127.0.0.1',r));const port=sock.address().port;await new Promise(r=>sock.close(r));
+ const main={id:'p1',name:'Хліб тест',category:'Сухий склад',weight:'1',resultUnit:'szt',packUnit:'szt',qty:5},alc={...main,id:'p2',name:'Пиво тест',category:'Алкоголь',qty:8},other={...main,id:'p3',name:'Вода тест',category:'Напої',qty:1};
+ assert.deepEqual(basketCounts([main,alc,main,{...other,qty:0}],[main,alc,other]),{main:1,alcohol:1});
+ assert.deepEqual(basketCounts([{...alc,category:'Напої'}],[alc]),{main:0,alcohol:1});
+ fs.writeFileSync(path.join(dir,'db.json'),JSON.stringify({products:[main,alc,other],orders:[],shops:[{id:'s1',name:'M1',login:'test'}],sessions:{admin:{admin:true},shop:{shop:'M1'}},carts:{'shop:M1':[main,alc]}}));
+ server=spawn(process.execPath,[path.join(__dirname,'../server.cjs')],{env:{...process.env,PORT:String(port),DATA_DIR:dir,UPLOADS_DIR:path.join(dir,'uploads')},stdio:['ignore','pipe','pipe']});server.stdout.on('data',d=>logs+=d);server.stderr.on('data',d=>logs+=d);
+ const base='http://127.0.0.1:'+port;let up=false;for(let i=0;i<80;i++){try{if((await fetch(base+'/healthz')).ok){up=true;break}}catch{}await new Promise(r=>setTimeout(r,100))}assert.ok(up);
+ const get=async(u,sid='shop')=>{const r=await fetch(base+u,{headers:{cookie:'sid='+sid},redirect:'manual'});assert.equal(r.status,200,u);return r.text()};
+ const post=async(u,data)=>{const r=await fetch(base+u,{method:'POST',headers:{cookie:'sid=shop','X-Requested-With':'fetch'},body:new URLSearchParams(data)});assert.equal(r.status,200,u);return r.json()};
+ let h=await get('/catalog');const sidebar=h.match(/<aside class="shopDesktopSidebar"[\s\S]*?<\/aside>/)?.[0];assert.ok(sidebar);for(const href of ['/catalog','/cart?kind=main','/cart?kind=alcohol','/cart#orderHistoryList','/writeoffs','/catalog?favorites=1','/work-hours','/notifications','/messages','/about','/shop-logout'])assert.ok(sidebar.includes('href="'+href+'"'),href);assert.doesNotMatch(sidebar,/href="\/admin/);assert.doesNotMatch(sidebar,/href="\/kegs"/);assert.doesNotMatch(h,/class="woCatLink"/);assert.match(h,/data-shop-basket-count="main"[^>]*>1<\/span>/);assert.match(h,/data-shop-basket-count="alcohol"[^>]*>1<\/span>/);assert.match(h,/class="prodGrid"/);assert.match(h,/id="search"/);assert.match(h,/class="mobileDrawerToggle"/);assert.match(h,/class="prodCardQuickQty"/);
+ assert.deepEqual((await post('/cart/add',{id:'p3',expectedQty:'0',targetQty:'5',operationId:'test-operation-new-01'})).basketCounts,{main:2,alcohol:1});
+ assert.deepEqual((await post('/cart/add',{id:'p2',expectedQty:'8',targetQty:'9',operationId:'test-operation-new-02'})).basketCounts,{main:2,alcohol:1});
+ assert.deepEqual((await post('/cart/remove',{id:'p2'})).basketCounts,{main:2,alcohol:0});
+ h=await get('/cart?kind=main');assert.match(h,/data-shop-basket-count="main"[^>]*>2<\/span>/);assert.match(h,/data-shop-basket-count="alcohol"[^>]*>0<\/span>/);assert.doesNotMatch(await get('/admin-orders','admin'),/<aside class="shopDesktopSidebar"/);assert.doesNotMatch(await get('/','unknown'),/<aside class="shopDesktopSidebar"/);
+ const results=JSON.parse(await get('/catalog/products?q=Вода'));assert.equal(results.total,1);assert.match(results.html,/Вода тест/);assert.doesNotMatch(results.html,/Пиво тест/);
+ console.log('PASS: role isolation, navigation, unchanged cards, search, separate confirmed basket counts, cart add/remove');
+} catch(e){console.error(logs);throw e}finally{if(server){server.kill();await new Promise(r=>server.once('exit',r))}fs.rmSync(dir,{recursive:true,force:true})}})().catch(e=>{console.error(e);process.exitCode=1});
