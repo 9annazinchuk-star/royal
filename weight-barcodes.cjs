@@ -31,3 +31,43 @@ function resolve(db,code){
  return {binding:exact};
 }
 module.exports={validate,resolve,matches,gramsFor,ean13,weightGrams};
+
+// A saved template supplies only the format geometry, never the product identity.
+function configure(input,db,product,existingId=''){
+ const a=clean(input.sample1),b=clean(input.sample2),w1=weightGrams(input.weight1);
+ let rule;
+ if(b||String(input.weight2||'').trim()){
+  rule=validate(input,db,product,existingId);
+ }else{
+  const t=(db.weightBarcodeRules||[]).find(r=>String(r.id)===String(input.templateId||''));
+  if(!product||!t||!w1||!/^\d{8,32}$/.test(a)||a.length!==String(t.mask||'').length)throw Error('Для одного зразка потрібен перевірений шаблон. Або додайте другу упаковку.');
+  if(!Number.isInteger(t.start)||!Number.isInteger(t.length)||t.start<0||t.length<1||t.length>8||t.start+t.length>a.length-(t.checksum==='ean13'?1:0)||![1,10,100,1000].includes(t.divisor)||!['ean13','none'].includes(t.checksum))throw Error('Некоректний готовий шаблон.');
+  rule={productId:product.id,mask:maskFor(a,t.start,t.length,t.checksum),start:t.start,length:t.length,divisor:t.divisor,checksum:t.checksum,sample1:a,sample2:'',weight1:w1/1000,weight2:null,templateId:String(t.id)};
+  if(gramsFor(rule,a)!==w1)throw Error('Вага не відповідає готовому шаблону. Додайте другу упаковку.');
+  for(const r of db.weightBarcodeRules||[])if(String(r.id)!==String(existingId)&&overlaps(rule.mask,String(r.mask||'')))throw Error('Цей шаблон перетинається з наявним ваговим форматом.');
+  for(const r of db.productBarcodes||[])if(String(r.productId)!==String(product.id)&&matches(rule,clean(r.barcode)))throw Error('Шаблон збігається зі штрихкодом іншого товару.');
+ }
+ const c=clean(input.sample3),w3=weightGrams(input.weight3);
+ if(c||String(input.weight3||'').trim()){
+  if(!c||!w3||c===a||c===b||w3===w1||w3===weightGrams(input.weight2)||gramsFor(rule,c)!==w3)throw Error('Третій зразок має бути іншою упаковкою з іншою вагою та відповідати формату.');
+  rule.sample3=c;rule.weight3=w3/1000;
+ }else{rule.sample3='';rule.weight3=null;}
+ return rule;
+}
+function suggest(input,db,product,existingId=''){
+ const a=clean(input.sample1),b=clean(input.sample2),result=[],seen=new Set();
+ if(!product||!weightGrams(input.weight1)||!/^\d{8,32}$/.test(a))throw Error('Оберіть товар, відскануйте код та введіть вагу з етикетки.');
+ const add=(r,templateId='')=>{const key=[r.mask,r.start,r.length,r.divisor,r.checksum].join('|');if(seen.has(key))return;seen.add(key);result.push({start:r.start+1,length:r.length,divisor:r.divisor,checksum:r.checksum,mask:r.mask,templateId});};
+ if(!b&&!String(input.weight2||'').trim()){
+  // Reuse only already saved geometry, and do not guess between different candidates.
+  for(const t of db.weightBarcodeRules||[]){try{add(configure({...input,templateId:t.id},db,product,existingId),String(t.id))}catch(e){}}
+ }else{
+  const check=input.checksum==='none'?'none':a.length===13?'ean13':'none';
+  if(check==='ean13'&&(!ean13(a)||!ean13(b)))throw Error('Контрольна цифра EAN-13 не збігається. Перевірте коди або уточніть тип у додаткових налаштуваннях.');
+  for(let start=1;start<=a.length;start++)for(let length=1;length<=8;length++)for(const divisor of [1000,100,10,1]){
+   try{add(configure({...input,start,length,divisor,checksum:check},db,product,existingId))}catch(e){}
+  }
+ }
+ return result;
+}
+module.exports.configure=configure;module.exports.suggest=suggest;
